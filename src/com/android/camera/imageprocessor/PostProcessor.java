@@ -1180,10 +1180,7 @@ public class PostProcessor{
                     PhotoModule.NamedImages.NamedEntity name = mNamedImages.getNextNameEntity();
                     String title = (name == null) ? null : name.title;
                     long date = (name == null) ? -1 : name.date;
-                    image.getPlanes()[0].getBuffer().rewind();
-                    int size = image.getPlanes()[0].getBuffer().remaining();
-                    byte[] bytes = new byte[size];
-                    image.getPlanes()[0].getBuffer().get(bytes, 0, size);
+                    byte[] bytes = CaptureModule.getJpegData(image);
                     ExifInterface exif = Exif.getExif(bytes);
                     int orientation = Exif.getOrientation(exif);
                     if (mController.getCurrentIntentMode() != CaptureModule.INTENT_MODE_NORMAL) {

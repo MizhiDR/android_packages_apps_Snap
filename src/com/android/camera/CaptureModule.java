@@ -2004,9 +2004,7 @@ public class CaptureModule implements CameraModule, PhotoController,
                         String title = (name == null) ? null : name.title;
                         long date = (name == null) ? -1 : name.date;
 
-                        ByteBuffer buffer = image.getPlanes()[0].getBuffer();
-                        byte[] bytes = new byte[buffer.remaining()];
-                        buffer.get(bytes);
+                        byte[] bytes = getJpegData(image);
 
                         ExifInterface exif = Exif.getExif(bytes);
                         int orientation = Exif.getOrientation(exif);
@@ -5015,11 +5013,71 @@ public class CaptureModule implements CameraModule, PhotoController,
         }
     }
 
-    private byte[] getJpegData(Image image) {
+    /**
+     * Pull JPEG bytes out of an Image and trim to the real payload length.
+     *
+     * The 7.1 camera HAL sizes its jpeg buffer from the aligned stride
+     * (3072x4032x1.5 = 18579456) while the 8.1 framework only allocates
+     * width*height*3/2+8 (3024x4032x1.5+8 = 18289160). The camera3_jpeg_blob
+     * the HAL writes therefore lands past the end of the buffer we get, so the
+     * jpeg_size is unavailable and callers used to save the whole zero-padded
+     * buffer (~18MB). Try the blob first, then fall back to scanning for the
+     * last EOI marker.
+     */
+    public static byte[] getJpegData(Image image) {
         ByteBuffer buffer = image.getPlanes()[0].getBuffer();
-        byte[] bytes = new byte[buffer.remaining()];
-        buffer.get(bytes);
-        return bytes;
+        int total = buffer.remaining();
+        if (image.getFormat() != ImageFormat.JPEG) {
+            byte[] bytes = new byte[total];
+            buffer.get(bytes);
+            return bytes;
+        }
+        int start = buffer.position();
+        int size = 0;
+        if (total > 8) {
+            byte[] tail = new byte[8];
+            buffer.position(start + total - 8);
+            buffer.get(tail);
+            buffer.position(start);
+            int blobId = (tail[0] & 0xFF) | ((tail[1] & 0xFF) << 8);
+            if (blobId == 0x00FF) {
+                long blobSize = ((long) (tail[4] & 0xFF))
+                        | ((long) (tail[5] & 0xFF) << 8)
+                        | ((long) (tail[6] & 0xFF) << 16)
+                        | ((long) (tail[7] & 0xFF) << 24);
+                if (blobSize > 0 && blobSize <= total - 8) {
+                    size = (int) blobSize;
+                }
+            }
+        }
+        if (size > 0) {
+            byte[] bytes = new byte[size];
+            buffer.get(bytes);
+            Log.d(TAG, "getJpegData: blob " + total + " -> " + size);
+            return bytes;
+        }
+        byte[] all = new byte[total];
+        buffer.get(all);
+        if (total > 4 && (all[0] & 0xFF) == 0xFF && (all[1] & 0xFF) == 0xD8) {
+            int last = total - 1;
+            while (last > 1 && all[last] == 0) {
+                last--;
+            }
+            for (int i = last - 1; i >= 2; i--) {
+                if ((all[i] & 0xFF) == 0xFF && (all[i + 1] & 0xFF) == 0xD9) {
+                    int end = i + 2;
+                    if (end > 1024 && end < total) {
+                        byte[] out = new byte[end];
+                        System.arraycopy(all, 0, out, 0, end);
+                        Log.d(TAG, "getJpegData: eoi " + total + " -> " + end);
+                        return out;
+                    }
+                    break;
+                }
+            }
+        }
+        Log.d(TAG, "getJpegData: raw " + total);
+        return all;
     }
 
     private void updateSaveStorageState() {
